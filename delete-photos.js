@@ -6,6 +6,7 @@
    */
   const CONFIG = {
     actionDelay: 1000, // A brief, stable delay after clicking the final delete button.
+    uiRefreshDelay: 500, // A brief delay to await UI refresh, adjust to account for slow rendering.
     timeout: 30000, // Time in milliseconds to wait for an element before timing out.
     stallLimit: 5, // The number of consecutive failed deletions before stopping.
     selectors: {
@@ -123,8 +124,12 @@
           }
         }
 
-        await sleep(500); // Wait a moment for the selection UI to update.
-        await executeDeletion();
+        await sleep(CONFIG.uiRefreshDelay); // Wait a moment for the selection UI to update.
+        try {
+          await executeDeletion();
+        } catch(error) {
+          console.log("Error executing deletion. Retrying...")
+        }
 
         // --- STALL DETECTION LOGIC ---
         let photoCountAfter = 0;
