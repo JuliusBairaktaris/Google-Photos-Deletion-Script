@@ -11,8 +11,8 @@
     selectors: {
       checkbox: ".ckGgle[aria-checked=false]",
       photoContainer: "div[jsname='fPosBb']",
-      deleteButton: 'button[aria-label="Move to trash"]',
-      confirmationButtonText: "Move to trash",
+      deleteButton: 'button[aria-label="Move to bin"]',
+      confirmationButtonText: "Move to bin",
     },
   };
 
