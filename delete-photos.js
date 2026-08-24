@@ -7,6 +7,7 @@
   const CONFIG = {
     actionDelay: 1000, // A brief, stable delay after clicking the final delete button.
     timeout: 30000, // Time in milliseconds to wait for an element before timing out.
+    confirmTimeout: 10000, // Time to wait for the confirmation dialog before recovering.
     stallLimit: 5, // The number of consecutive failed deletions before stopping.
     selectors: {
       checkbox: ".ckGgle[aria-checked=false]",
@@ -21,6 +22,18 @@
    * @param {number} ms - The number of milliseconds to wait.
    */
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /**
+   * @description Dismisses any open dialog and clears the current photo selection -- the
+   * same wedged state a manual page refresh clears, but without losing the running script.
+   */
+  function pressEscape() {
+    for (const type of ["keydown", "keyup"]) {
+      document.dispatchEvent(
+        new KeyboardEvent(type, { key: "Escape", code: "Escape", keyCode: 27, bubbles: true })
+      );
+    }
+  }
 
   /**
    * @description Polls for a condition to be met until it returns a truthy value or a timeout is reached.
@@ -68,17 +81,32 @@
     deleteBtn.click();
     console.log("Clicked main delete button.");
 
-    const confirmBtn = await waitUntil(
-      () =>
-        Array.from(document.querySelectorAll("button")).find(
-          (b) => b.textContent === CONFIG.selectors.confirmationButtonText
-        ),
-      'confirmation "Move to trash" button'
-    );
+    let confirmBtn;
+    try {
+      confirmBtn = await waitUntil(
+        () =>
+          Array.from(document.querySelectorAll("button")).find(
+            (b) => b.textContent === CONFIG.selectors.confirmationButtonText
+          ),
+        'confirmation "Move to trash" button',
+        CONFIG.confirmTimeout
+      );
+    } catch (e) {
+      // Google's app sometimes fails internally after the trash click (an uncaught
+      // CUIERROR26 rejection) and the confirmation dialog never renders, leaving the
+      // selection wedged. Escape clears that state so the caller can retry in place
+      // instead of halting for a manual refresh.
+      console.warn("Confirmation dialog never appeared. Clearing selection to retry...");
+      pressEscape();
+      await sleep(500);
+      pressEscape();
+      return false;
+    }
     confirmBtn.click();
     console.log("Clicked confirmation. Waiting for UI to update...");
 
     await sleep(CONFIG.actionDelay);
+    return true;
   }
 
   /**
@@ -116,6 +144,7 @@
         for (const box of checkBoxes) {
           try {
             box.click();
+            await sleep(25); // Pace the clicks so the virtualized grid doesn't re-render mid-loop.
           } catch (e) {
             console.warn(
               "Could not click a checkbox, it may have been removed from the DOM."
@@ -124,27 +153,17 @@
         }
 
         await sleep(500); // Wait a moment for the selection UI to update.
-        await executeDeletion();
+        const deleted = await executeDeletion();
 
         // --- STALL DETECTION LOGIC ---
-        let photoCountAfter = 0;
-        try {
-          // Check for photos again to verify deletion was successful.
-          const checkBoxesAfter = await waitUntil(
-            () => document.querySelectorAll(CONFIG.selectors.checkbox),
-            "any selectable photo",
-            5000
-          );
-          photoCountAfter = checkBoxesAfter.length;
-        } catch (e) {
-          // If no photos are found, it means the batch was successfully deleted.
-          photoCountAfter = 0;
-        }
-
-        if (photoCountAfter >= photoCountBefore) {
+        // Success is reported by executeDeletion itself. Comparing visible photo counts
+        // before/after is unreliable: the virtualized grid lazy-loads more thumbnails
+        // into the viewport after every deletion, so the count often stays the same or
+        // grows even when the batch was deleted successfully.
+        if (!deleted) {
           stallCounter++;
           console.warn(
-            `[WARNING] Deletion appears to have failed. Photo count did not decrease. Stall attempt ${stallCounter}/${CONFIG.stallLimit}.`
+            `[WARNING] Deletion attempt failed. Stall attempt ${stallCounter}/${CONFIG.stallLimit}.`
           );
           if (stallCounter >= CONFIG.stallLimit) {
             // Throw an error to stop the script if the stall limit is reached.
@@ -155,10 +174,9 @@
         } else {
           // If deletion was successful, reset the counter and update the total.
           stallCounter = 0;
-          const newlyDeleted = photoCountBefore - photoCountAfter;
-          totalDeleted += newlyDeleted;
+          totalDeleted += photoCountBefore;
           console.log(
-            `Successfully deleted a batch of ${newlyDeleted}. Total deleted so far: ${totalDeleted}`
+            `Successfully deleted a batch of ${photoCountBefore}. Total deleted so far: ${totalDeleted}`
           );
         }
       } catch (error) {
